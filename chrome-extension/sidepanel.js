@@ -351,59 +351,117 @@ async function extractPageText(selectionOnly = false) {
   return data;
 }
 
+function showInlineNotice(msg, isError = false) {
+  const welcome = elMessages.querySelector(".welcome");
+  if (welcome) welcome.remove();
+  const div = document.createElement("div");
+  div.className = "msg assistant";
+  div.style.borderColor = isError ? "var(--danger)" : "var(--primary)";
+  div.textContent = msg;
+  elMessages.appendChild(div);
+  elMessages.scrollTop = elMessages.scrollHeight;
+  return div;
+}
+
+function parseYouTubeVideoId(url) {
+  if (!url) return null;
+  const m = String(url).match(/(?:youtube\.com\/(?:watch\?.*?v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : null;
+}
+
+function parseTimedTextXml(xmlText) {
+  if (!xmlText) return "";
+  const doc = new DOMParser().parseFromString(xmlText, "text/xml");
+  const pNodes = Array.from(doc.querySelectorAll("p"));
+  if (pNodes.length > 0) {
+    return pNodes
+      .map((p) => {
+        const ms = Number(p.getAttribute("t") || 0);
+        const sec = Math.floor(ms / 1000);
+        const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+        const ss = String(sec % 60).padStart(2, "0");
+        const txt = (p.textContent || "").replace(/\s+/g, " ").trim();
+        return txt ? `[${mm}:${ss}] ${txt}` : "";
+      })
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, 14000);
+  }
+  const tNodes = Array.from(doc.querySelectorAll("text"));
+  if (tNodes.length > 0) {
+    return tNodes
+      .map((n) => {
+        const sec = Math.floor(Number(n.getAttribute("start") || 0));
+        const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+        const ss = String(sec % 60).padStart(2, "0");
+        const txt = (n.textContent || "").replace(/\s+/g, " ").trim();
+        return txt ? `[${mm}:${ss}] ${txt}` : "";
+      })
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, 14000);
+  }
+  return "";
+}
+
+async function fetchYouTubeByVideoId(videoId, originalUrl) {
+  const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      context: { client: { clientName: "ANDROID", clientVersion: "20.10.38", hl: "ko" } },
+      videoId
+    })
+  });
+  if (!res.ok) throw new Error(`유튜브 정보 요청 실패 (HTTP ${res.status})`);
+  const data = await res.json();
+  const details = data.videoDetails || {};
+  const title = details.title || "유튜브 영상";
+  const channel = details.author || "";
+  const desc = (details.shortDescription || "").slice(0, 3000);
+  const tracks = (data.captions && data.captions.playerCaptionsTracklistRenderer && data.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
+
+  let transcript = "";
+  if (tracks.length > 0) {
+    const picked =
+      tracks.find((t) => t.languageCode === "ko") ||
+      tracks.find((t) => t.languageCode && t.languageCode.startsWith("en")) ||
+      tracks[0];
+    if (picked && picked.baseUrl) {
+      const xmlRes = await fetch(picked.baseUrl);
+      if (xmlRes.ok) {
+        const xmlText = await xmlRes.text();
+        transcript = parseTimedTextXml(xmlText);
+      }
+    }
+  }
+
+  const text = [
+    channel ? `채널: ${channel}` : "",
+    transcript ? `[자막]\n${transcript}` : `[영상 설명 (자막 없음)]\n${desc}`
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return {
+    title: `📺 ${title}`,
+    url: originalUrl || `https://www.youtube.com/watch?v=${videoId}`,
+    text,
+    hasTranscript: Boolean(transcript)
+  };
+}
+
 async function extractYouTubeContext() {
   await ensureHostPermission();
   const tab = await getActiveTab();
-  if (!tab || !tab.id || !/youtube\.com\/watch|youtu\.be\//i.test(tab.url || "")) {
-    throw new Error("유튜브 영상 페이지에서 눌러주세요!");
+  const vid = tab && parseYouTubeVideoId(tab.url);
+  if (!vid) {
+    throw new Error("유튜브 영상 페이지에서 눌러주시거나, 채팅창에 유튜브 링크를 붙여넣어 주세요.");
   }
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: async () => {
-      const title =
-        (document.querySelector("h1.ytd-watch-metadata, h1 yt-formatted-string")?.innerText || document.title).trim();
-      const channel = (document.querySelector("#channel-name a, ytd-channel-name a")?.innerText || "").trim();
-      const desc = (document.querySelector("#description-inline-expander, #description")?.innerText || "").trim().slice(0, 3000);
-
-      let transcript = "";
-      try {
-        const html = document.documentElement.innerHTML;
-        const m = html.match(/"captionTracks":(\[[\s\S]*?\])/);
-        if (m) {
-          const tracks = JSON.parse(m[1]);
-          const picked =
-            tracks.find((t) => t.languageCode === "ko") ||
-            tracks.find((t) => t.languageCode && t.languageCode.startsWith("en")) ||
-            tracks[0];
-          if (picked && picked.baseUrl) {
-            const xml = await fetch(picked.baseUrl).then((r) => r.text());
-            const doc = new DOMParser().parseFromString(xml, "text/xml");
-            const nodes = Array.from(doc.querySelectorAll("text"));
-            transcript = nodes
-              .map((n) => {
-                const sec = Math.floor(Number(n.getAttribute("start") || 0));
-                const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-                const ss = String(sec % 60).padStart(2, "0");
-                return `[${mm}:${ss}] ${(n.textContent || "").replace(/\s+/g, " ").trim()}`;
-              })
-              .join("\n")
-              .slice(0, 14000);
-          }
-        }
-      } catch {}
-
-      const text = [
-        `채널: ${channel}`,
-        transcript ? `[자막]\n${transcript}` : `[영상 설명 (자막 없음)]\n${desc}`
-      ].join("\n\n");
-      return { title: `📺 ${title}`, url: location.href, text, hasTranscript: Boolean(transcript) };
-    }
-  });
-  const data = results && results[0] && results[0].result;
-  if (!data || !data.text) throw new Error("유튜브 영상 정보를 가져오지 못했습니다.");
-  attachedPage = data;
+  const yt = await fetchYouTubeByVideoId(vid, tab.url);
+  attachedPage = yt;
   renderAttachBar();
-  return data;
+  return yt;
 }
 
 function appendUserBubble(text, imgUrl, pageMeta, hadImageFlag = false) {
@@ -447,11 +505,34 @@ async function sendMessage(overrideText = null) {
 
   const online = await checkServer();
   if (!online) {
-    alert(`로컬 Qwen4 서버(${settings.apiBase})가 꺼져 있습니다.\n바탕화면의 'Qwen4 무검열 AI' 아이콘을 먼저 실행해 주세요.`);
+    showInlineNotice(`⚠️ 로컬 Qwen4 서버(${settings.apiBase})가 꺼져 있습니다. 바탕화면의 'Qwen4 무검열 AI'를 먼저 실행해 주세요.`, true);
     return;
   }
 
-  const userPrompt = text || (attachedImage ? "이 이미지를 자세히 분석해서 한국어로 설명해줘." : "이 내용을 핵심만 요약해줘.");
+  // Auto-fetch YouTube transcript if user pasted a YouTube URL directly in chat
+  let autoYtPrompt = null;
+  if (!attachedPage) {
+    const pastedVid = parseYouTubeVideoId(text);
+    if (pastedVid) {
+      const loadingNotice = showInlineNotice("📺 유튜브 링크 감지! 자막을 자동으로 가져오는 중...");
+      try {
+        const yt = await fetchYouTubeByVideoId(pastedVid, text);
+        attachedPage = yt;
+        renderAttachBar();
+        if (text.replace(/https?:\/\/\S+/g, "").trim() === "") {
+          autoYtPrompt = yt.hasTranscript
+            ? "이 유튜브 영상의 자막을 바탕으로 핵심 내용을 한국어로 요약해줘."
+            : "자막이 없어 영상 제목과 설명만 가져왔어. 핵심 주제를 정리해줘.";
+        }
+      } catch (e) {
+        showInlineNotice(`⚠️ 유튜브 자막 가져오기 실패: ${e.message}`, true);
+      } finally {
+        loadingNotice.remove();
+      }
+    }
+  }
+
+  const userPrompt = autoYtPrompt || text || (attachedImage ? "이 이미지를 자세히 분석해서 한국어로 설명해줘." : "이 내용을 핵심만 요약해줘.");
   const currentImg = attachedImage;
   const currentPage = attachedPage;
 
@@ -775,14 +856,19 @@ $("qaSummarize").onclick = async () => {
   } catch (e) { alert(e.message); }
 };
 $("qaYoutube").onclick = async () => {
+  const notice = showInlineNotice("📺 유튜브 자막을 가져오는 중...");
   try {
     const yt = await extractYouTubeContext();
+    notice.remove();
     await sendMessage(
       yt.hasTranscript
         ? "이 유튜브 영상의 자막을 바탕으로 ① 3줄 핵심 요약, ② 주요 타임라인별 포인트, ③ 실용 인사이트를 깔끔하게 정리해줘."
         : "자막이 없어 영상 제목과 설명만 가져왔어. 핵심 주제를 정리해줘."
     );
-  } catch (e) { alert(e.message); }
+  } catch (e) {
+    notice.remove();
+    showInlineNotice(`⚠️ ${e.message}`, true);
+  }
 };
 $("qaReply").onclick = async () => {
   try {
