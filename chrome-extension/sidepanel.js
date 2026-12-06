@@ -281,9 +281,9 @@ function renderAttachBar() {
 }
 
 async function getActiveTab() {
-  let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  let tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tabs || tabs.length === 0) {
-    tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   }
   return tabs[0] || null;
 }
@@ -459,10 +459,20 @@ async function fetchYouTubeByVideoId(videoId, originalUrl) {
 }
 
 async function extractYouTubeContext() {
-  const tab = await getActiveTab();
-  const vid = tab && parseYouTubeVideoId(tab.url);
+  let tab = await getActiveTab();
+  let vid = tab && parseYouTubeVideoId(tab.url);
   if (!vid) {
-    throw new Error("유튜브 영상 페이지에서 눌러주시거나, 채팅창에 유튜브 링크를 붙여넣어 주세요.");
+    // Fallback: check active tabs across all windows in case another window had focus
+    const allActive = await chrome.tabs.query({ active: true });
+    const ytTab = allActive.find((t) => parseYouTubeVideoId(t.url));
+    if (ytTab) {
+      tab = ytTab;
+      vid = parseYouTubeVideoId(ytTab.url);
+    }
+  }
+  if (!vid) {
+    const cur = tab && tab.url ? tab.url : "(탭 URL 읽기 권한 없음 — 세부정보에서 '사이트 액세스: 모든 사이트에서'를 확인해 주세요)";
+    throw new Error(`유튜브 영상 탭을 찾지 못했습니다.\n감지된 주소: ${cur}`);
   }
   const yt = await fetchYouTubeByVideoId(vid, tab.url);
   attachedPage = yt;
