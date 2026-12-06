@@ -281,29 +281,32 @@ function renderAttachBar() {
 }
 
 async function getActiveTab() {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  let tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tabs || tabs.length === 0) {
+    tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  }
   return tabs[0] || null;
 }
 
-async function ensureHostPermission() {
-  if (!chrome.permissions) return true;
-  try {
-    const has = await chrome.permissions.contains({ origins: ["<all_urls>"] });
-    if (has) return true;
-    const granted = await chrome.permissions.request({ origins: ["<all_urls>"] });
-    if (granted) return true;
-  } catch {}
-  throw new Error("브라우저 확장 '세부정보 → 사이트 액세스'를 [모든 사이트에서]로 변경해 주세요.");
+function formatChromeError(err) {
+  const msg = (err && err.message) ? err.message : String(err || "알 수 없는 오류");
+  if (/activeTab|<all_urls>|Cannot access/i.test(msg)) {
+    return "권한이 아직 허용되지 않았습니다.\n1) 주소창에 chrome://extensions (웨일은 whale://extensions) 입력\n2) 'Qwen4 무검열 로컬 AI' → [세부정보] → '사이트 액세스'를 [모든 사이트에서]로 변경\n3) 확장 카드 새로고침(↻) 클릭";
+  }
+  return msg;
 }
 
 async function captureScreen() {
-  await ensureHostPermission();
   const tab = await getActiveTab();
   if (!tab) throw new Error("활성 탭을 찾을 수 없습니다.");
-  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 82 });
-  attachedImage = dataUrl;
-  renderAttachBar();
-  return dataUrl;
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 82 });
+    attachedImage = dataUrl;
+    renderAttachBar();
+    return dataUrl;
+  } catch (e) {
+    throw new Error(formatChromeError(e));
+  }
 }
 
 async function fetchImageAsDataUrl(url) {
@@ -319,29 +322,33 @@ async function fetchImageAsDataUrl(url) {
 }
 
 async function extractPageText(selectionOnly = false) {
-  await ensureHostPermission();
   const tab = await getActiveTab();
   if (!tab || !tab.id) throw new Error("활성 탭을 찾을 수 없습니다.");
   if (/^(chrome|edge|whale|about|chrome-extension):/i.test(tab.url || "")) {
-    throw new Error("브라우저 내부 설정 페이지에서는 텍스트를 읽을 수 없습니다. (화면 캡처는 가능)");
+    throw new Error("브라우저 내부 설정 페이지에서는 텍스트를 읽을 수 없습니다. 일반 웹사이트에서 눌러주세요.");
   }
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    args: [selectionOnly],
-    func: (onlySel) => {
-      if (onlySel) {
-        return {
-          title: document.title,
-          url: location.href,
-          text: (window.getSelection ? String(window.getSelection()) : "").trim().slice(0, 14000)
-        };
+  let results;
+  try {
+    results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      args: [selectionOnly],
+      func: (onlySel) => {
+        if (onlySel) {
+          return {
+            title: document.title,
+            url: location.href,
+            text: (window.getSelection ? String(window.getSelection()) : "").trim().slice(0, 14000)
+          };
+        }
+        const root = document.querySelector("article, main, [role='main']") || document.body;
+        const raw = (root ? root.innerText : document.body.innerText) || "";
+        const cleaned = raw.replace(/\n{3,}/g, "\n\n").trim().slice(0, 14000);
+        return { title: document.title, url: location.href, text: cleaned };
       }
-      const root = document.querySelector("article, main, [role='main']") || document.body;
-      const raw = (root ? root.innerText : document.body.innerText) || "";
-      const cleaned = raw.replace(/\n{3,}/g, "\n\n").trim().slice(0, 14000);
-      return { title: document.title, url: location.href, text: cleaned };
-    }
-  });
+    });
+  } catch (e) {
+    throw new Error(formatChromeError(e));
+  }
   const data = results && results[0] && results[0].result;
   if (!data || !data.text) {
     throw new Error(selectionOnly ? "드래그로 선택한 텍스트가 없습니다." : "페이지에서 읽을 텍스트를 찾지 못했습니다.");
@@ -452,7 +459,6 @@ async function fetchYouTubeByVideoId(videoId, originalUrl) {
 }
 
 async function extractYouTubeContext() {
-  await ensureHostPermission();
   const tab = await getActiveTab();
   const vid = tab && parseYouTubeVideoId(tab.url);
   if (!vid) {
@@ -826,9 +832,9 @@ $("btnSaveSettings").onclick = async () => {
 };
 
 // Main buttons
-$("btnCapture").onclick = async () => { try { await captureScreen(); } catch (e) { alert(e.message); } };
-$("btnReadPage").onclick = async () => { try { await extractPageText(false); } catch (e) { alert(e.message); } };
-$("btnSelection").onclick = async () => { try { await extractPageText(true); } catch (e) { alert(e.message); } };
+$("btnCapture").onclick = async () => { try { await captureScreen(); } catch (e) { showInlineNotice(`⚠️ ${e.message}`, true); } };
+$("btnReadPage").onclick = async () => { try { await extractPageText(false); } catch (e) { showInlineNotice(`⚠️ ${e.message}`, true); } };
+$("btnSelection").onclick = async () => { try { await extractPageText(true); } catch (e) { showInlineNotice(`⚠️ ${e.message}`, true); } };
 $("btnClear").onclick = () => {
   currentChatId = null;
   history = [];
@@ -850,10 +856,12 @@ elInput.addEventListener("keydown", (e) => {
 
 // Quick actions
 $("qaSummarize").onclick = async () => {
+  const n = showInlineNotice("📄 현재 페이지 글을 읽는 중...");
   try {
     await extractPageText(false);
+    n.remove();
     await sendMessage("이 웹페이지의 핵심 내용을 한국어로 5줄 이내로 명확하게 요약해줘.");
-  } catch (e) { alert(e.message); }
+  } catch (e) { n.remove(); showInlineNotice(`⚠️ ${e.message}`, true); }
 };
 $("qaYoutube").onclick = async () => {
   const notice = showInlineNotice("📺 유튜브 자막을 가져오는 중...");
@@ -871,30 +879,38 @@ $("qaYoutube").onclick = async () => {
   }
 };
 $("qaReply").onclick = async () => {
+  const n = showInlineNotice("💬 페이지/선택 글을 읽는 중...");
   try {
     try { await extractPageText(true); } catch { await extractPageText(false); }
+    n.remove();
     await sendMessage(
       "위 글/댓글에 바로 복사해서 달 수 있는 자연스러운 한국어 답글 초안을 3가지 톤으로 만들어줘:\n1) 😊 친근한 톤\n2) 🙇 정중한 톤\n3) 😎 위트 있는 톤"
     );
-  } catch (e) { alert(e.message); }
+  } catch (e) { n.remove(); showInlineNotice(`⚠️ ${e.message}`, true); }
 };
 $("qaTranslate").onclick = async () => {
+  const n = showInlineNotice("🌐 번역할 글을 읽는 중...");
   try {
     try { await extractPageText(true); } catch { await extractPageText(false); }
+    n.remove();
     await sendMessage("위 내용을 자연스러운 한국어로 번역하고, 핵심 요점도 3줄로 정리해줘.");
-  } catch (e) { alert(e.message); }
+  } catch (e) { n.remove(); showInlineNotice(`⚠️ ${e.message}`, true); }
 };
 $("qaVision").onclick = async () => {
+  const n = showInlineNotice("📸 현재 화면을 캡처하는 중...");
   try {
     await captureScreen();
+    n.remove();
     await sendMessage("현재 보고 있는 화면을 분석해서 핵심 내용과 눈에 띄는 요소를 한국어로 정리해줘.");
-  } catch (e) { alert(e.message); }
+  } catch (e) { n.remove(); showInlineNotice(`⚠️ ${e.message}`, true); }
 };
 $("qaPrompt").onclick = async () => {
+  const n = showInlineNotice("🎨 현재 화면을 캡처해 프롬프트를 준비 중...");
   try {
     await captureScreen();
+    n.remove();
     await sendMessage("이 화면의 이미지 구도, 인물/피사체, 조명, 분위기를 분석해서 ComfyUI/AI 이미지 생성에 바로 쓸 수 있는 고품질 영문 프롬프트를 코드 블록으로 만들어줘.");
-  } catch (e) { alert(e.message); }
+  } catch (e) { n.remove(); showInlineNotice(`⚠️ ${e.message}`, true); }
 };
 
 // Context menu integration (text + image + page)
