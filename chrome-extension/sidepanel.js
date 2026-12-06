@@ -281,6 +281,81 @@ async function sendMessage(overrideText = null) {
   }
 }
 
+// File / Image Drag & Drop + File Picker + Ctrl+V Paste
+function handleLocalFile(file) {
+  if (!file) return;
+  if (file.type && file.type.startsWith("image/")) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      attachedImage = reader.result;
+      renderAttachBar();
+    };
+    reader.readAsDataURL(file);
+  } else {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const txt = String(reader.result || "").slice(0, 16000);
+      attachedPage = { title: file.name, url: "로컬 파일", text: txt };
+      renderAttachBar();
+    };
+    reader.readAsText(file, "utf-8");
+  }
+}
+
+const elFileInput = $("fileInput");
+const elDropOverlay = $("dropOverlay");
+$("btnFile").onclick = () => elFileInput.click();
+elFileInput.onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) handleLocalFile(f);
+  elFileInput.value = "";
+};
+
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  dragDepth++;
+  elDropOverlay.classList.remove("hidden");
+});
+window.addEventListener("dragover", (e) => {
+  e.preventDefault();
+});
+window.addEventListener("dragleave", (e) => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) elDropOverlay.classList.add("hidden");
+});
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  elDropOverlay.classList.add("hidden");
+  const dt = e.dataTransfer;
+  if (dt && dt.files && dt.files.length > 0) {
+    handleLocalFile(dt.files[0]);
+    return;
+  }
+  const droppedText = dt && dt.getData("text/plain");
+  if (droppedText && droppedText.trim()) {
+    attachedPage = { title: "드래그한 텍스트", url: "드롭", text: droppedText.trim().slice(0, 12000) };
+    renderAttachBar();
+  }
+});
+
+elInput.addEventListener("paste", (e) => {
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  for (const item of items) {
+    if (item.type && item.type.startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) {
+        e.preventDefault();
+        handleLocalFile(file);
+        return;
+      }
+    }
+  }
+});
+
 // Button bindings
 $("btnCapture").onclick = async () => {
   try { await captureScreen(); } catch (e) { alert(e.message); }

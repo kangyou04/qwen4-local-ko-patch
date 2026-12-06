@@ -309,3 +309,23 @@ textarea:focus { border-color: var(--primary); }
 .send-btn:hover { background: var(--primary-hover); }
 .stop-btn { background: var(--danger); }
 .hidden { display: none !important; }
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 17, 21, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 999;
+  pointer-events: none;
+}
+.drop-box {
+  border: 2px dashed var(--primary);
+  background: var(--surface);
+  color: var(--text);
+  padding: 20px 24px;
+  border-radius: 12px;
+  font-weight: 700;
+  font-size: 14px;
+}

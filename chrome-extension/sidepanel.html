@@ -43,12 +43,19 @@
     <!-- 첨부 미리보기 (화면 캡처 / 페이지 본문) -->
     <div id="attachBar" class="attach-bar hidden"></div>
 
+    <!-- 드래그 앤 드롭 오버레이 -->
+    <div id="dropOverlay" class="drop-overlay hidden">
+      <div class="drop-box">📂 이미지나 텍스트 파일을 여기에 놓으세요</div>
+    </div>
+
     <!-- 하단 입력 영역 -->
     <footer class="composer">
       <div class="tool-row">
-        <button id="btnCapture" class="tool-btn" title="현재 보고 있는 화면 캡처 첨부">📸 화면 첨부</button>
-        <button id="btnReadPage" class="tool-btn" title="현재 페이지 본문 텍스트 첨부">📄 글 첨부</button>
-        <button id="btnSelection" class="tool-btn" title="페이지에서 드래그한 텍스트 첨부">✂️ 선택 글</button>
+        <button id="btnCapture" class="tool-btn" title="현재 보고 있는 화면 캡처 첨부">📸 화면</button>
+        <button id="btnReadPage" class="tool-btn" title="현재 페이지 본문 텍스트 첨부">📄 글</button>
+        <button id="btnSelection" class="tool-btn" title="페이지에서 드래그한 텍스트 첨부">✂️ 선택</button>
+        <button id="btnFile" class="tool-btn" title="이미지·텍스트 파일 첨부">📎 파일</button>
+        <input type="file" id="fileInput" class="hidden" accept="image/*,.txt,.md,.json,.csv,.js,.ts,.py,.html,.css,.log" />
         <label class="think-toggle" title="추론 과정(Thinking) 사용 여부">
           <input type="checkbox" id="chkThinking" checked />
           <span>깊은 추론</span>

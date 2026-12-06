@@ -5,6 +5,7 @@
   "description": "내 PC 로컬 Qwen4-35B(127.0.0.1:8080)와 연결해 현재 화면 분석, 웹페이지 요약·번역, 드래그 질문을 100% 오프라인으로 처리합니다.",
   "permissions": [
     "sidePanel",
+    "tabs",
     "activeTab",
     "scripting",
     "contextMenus",
@@ -21,8 +22,7 @@
     ]
   },
   "host_permissions": [
-    "http://127.0.0.1:8080/*",
-    "http://localhost:8080/*"
+    "<all_urls>"
   ],
   "action": {
     "default_title": "Qwen4 로컬 AI 사이드 패널 열기",
