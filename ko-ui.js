@@ -385,6 +385,12 @@
     if (tag === "SCRIPT" || tag === "STYLE" || tag === "CODE" || tag === "PRE" || tag === "TEXTAREA" || tag === "INPUT") {
       return true;
     }
+    if (el.isContentEditable || el.getAttribute("contenteditable") === "true" || el.getAttribute("role") === "textbox") {
+      return true;
+    }
+    if (el.classList && (el.classList.contains("cm-editor") || el.classList.contains("cm-content") || el.classList.contains("cm-placeholder"))) {
+      return true;
+    }
     return false;
   }
 
@@ -393,7 +399,7 @@
     if (root.nodeType === 3) {
       const parent = root.parentElement;
       if (!parent || isSkippedNode(parent)) return;
-      if (parent.closest("pre, code, textarea")) return;
+      if (parent.closest("pre, code, textarea, [contenteditable='true'], .cm-editor, [role='textbox']")) return;
       const next = translateText(root.nodeValue);
       if (next !== null && next !== root.nodeValue) {
         root.nodeValue = next;
