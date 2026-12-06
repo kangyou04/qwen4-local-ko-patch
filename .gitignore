@@ -1,0 +1,10 @@
+# Large binaries & runtime outputs (downloaded by install.ps1)
+models/
+llama-cpp/
+webui-ko/
+skills/
+_downloads/
+*.gguf
+*.zip
+*.log
+*.lnk
