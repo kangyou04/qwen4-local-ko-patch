@@ -285,7 +285,19 @@ async function getActiveTab() {
   return tabs[0] || null;
 }
 
+async function ensureHostPermission() {
+  if (!chrome.permissions) return true;
+  try {
+    const has = await chrome.permissions.contains({ origins: ["<all_urls>"] });
+    if (has) return true;
+    const granted = await chrome.permissions.request({ origins: ["<all_urls>"] });
+    if (granted) return true;
+  } catch {}
+  throw new Error("브라우저 확장 '세부정보 → 사이트 액세스'를 [모든 사이트에서]로 변경해 주세요.");
+}
+
 async function captureScreen() {
+  await ensureHostPermission();
   const tab = await getActiveTab();
   if (!tab) throw new Error("활성 탭을 찾을 수 없습니다.");
   const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 82 });
@@ -307,6 +319,7 @@ async function fetchImageAsDataUrl(url) {
 }
 
 async function extractPageText(selectionOnly = false) {
+  await ensureHostPermission();
   const tab = await getActiveTab();
   if (!tab || !tab.id) throw new Error("활성 탭을 찾을 수 없습니다.");
   if (/^(chrome|edge|whale|about|chrome-extension):/i.test(tab.url || "")) {
@@ -339,6 +352,7 @@ async function extractPageText(selectionOnly = false) {
 }
 
 async function extractYouTubeContext() {
+  await ensureHostPermission();
   const tab = await getActiveTab();
   if (!tab || !tab.id || !/youtube\.com\/watch|youtu\.be\//i.test(tab.url || "")) {
     throw new Error("유튜브 영상 페이지에서 눌러주세요!");
