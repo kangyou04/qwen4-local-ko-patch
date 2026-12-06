@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Qwen4 로컬 AI</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="statusDot" title="로컬 서버 상태"></span>
+        <div>
+          <div class="title">Qwen4 무검열 로컬 AI</div>
+          <div class="subtitle" id="statusText">로컬 서버 확인 중...</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btnClear" class="icon-btn" title="새 대화">새 대화</button>
+      </div>
+    </header>
+
+    <!-- 원클릭 빠른 작업 -->
+    <section class="quick-bar">
+      <button class="chip" id="qaSummarize">📄 이 페이지 요약</button>
+      <button class="chip" id="qaTranslate">🌐 한국어 번역</button>
+      <button class="chip" id="qaVision">📸 화면 분석</button>
+      <button class="chip" id="qaPrompt">🎨 이미지 프롬프트</button>
+    </section>
+
+    <!-- 대화 영역 -->
+    <main id="messages" class="messages">
+      <div class="welcome">
+        <div class="welcome-title">내 PC 로컬 Qwen4와 연결되었습니다</div>
+        <div class="welcome-sub">
+          외부 서버 전송 없이 100% 로컬(<code>127.0.0.1:8080</code>)에서 동작합니다.<br/>
+          위 버튼을 눌러 지금 보고 있는 화면이나 웹페이지를 바로 분석해 보세요.
+        </div>
+      </div>
+    </main>
+
+    <!-- 첨부 미리보기 (화면 캡처 / 페이지 본문) -->
+    <div id="attachBar" class="attach-bar hidden"></div>
+
+    <!-- 하단 입력 영역 -->
+    <footer class="composer">
+      <div class="tool-row">
+        <button id="btnCapture" class="tool-btn" title="현재 보고 있는 화면 캡처 첨부">📸 화면 첨부</button>
+        <button id="btnReadPage" class="tool-btn" title="현재 페이지 본문 텍스트 첨부">📄 글 첨부</button>
+        <button id="btnSelection" class="tool-btn" title="페이지에서 드래그한 텍스트 첨부">✂️ 선택 글</button>
+        <label class="think-toggle" title="추론 과정(Thinking) 사용 여부">
+          <input type="checkbox" id="chkThinking" checked />
+          <span>깊은 추론</span>
+        </label>
+      </div>
+      <div class="input-row">
+        <textarea id="input" rows="2" placeholder="질문을 입력하세요... (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+        <button id="btnSend" class="send-btn">전송</button>
+        <button id="btnStop" class="stop-btn hidden">중지</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>
