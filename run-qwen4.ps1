@@ -89,6 +89,7 @@ Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-WindowS
   --lazy-mode on `
   --fit on `
   -c $ContextSize `
+  -np 1 `
   -ctk q8_0 `
   -ctv q8_0 `
   --jinja
