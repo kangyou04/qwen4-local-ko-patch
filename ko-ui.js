@@ -3,7 +3,6 @@
     // Main greeting & input
     ["Hello there", "안녕하세요! 무엇을 도와드릴까요?"],
     ["Type a message or upload files to get started", "메시지를 입력하거나 파일을 첨부해 시작하세요"],
-    ["Type a message...", "메시지를 입력하세요..."],
     ["Send", "전송"],
     ["Stop", "중지"],
     ["New", "새 대화"],
@@ -399,7 +398,7 @@
     if (root.nodeType === 3) {
       const parent = root.parentElement;
       if (!parent || isSkippedNode(parent)) return;
-      if (parent.closest("pre, code, textarea, [contenteditable='true'], .cm-editor, [role='textbox']")) return;
+      if (parent.closest("pre, code, textarea, [contenteditable], .cm-editor, [role='textbox']")) return;
       const next = translateText(root.nodeValue);
       if (next !== null && next !== root.nodeValue) {
         root.nodeValue = next;
@@ -409,8 +408,12 @@
     if (root.nodeType !== 1) return;
     if (isSkippedNode(root)) {
       if (root.placeholder) {
-        const np = translateText(root.placeholder);
-        if (np !== null) root.placeholder = np;
+        if (root.placeholder.trim() === "Type a message...") {
+          root.placeholder = "메시지를 입력하세요...";
+        } else {
+          const np = translateText(root.placeholder);
+          if (np !== null) root.placeholder = np;
+        }
       }
       return;
     }
