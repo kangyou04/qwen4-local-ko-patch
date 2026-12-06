@@ -1,10 +1,31 @@
-const API_BASE = "http://127.0.0.1:8080";
-const SYSTEM_PROMPT =
-  "모든 답변은 자연스러운 한국어로만 작성하세요. 중국어(한자)나 불필요한 영어를 섞지 마세요. 사용자가 첨부한 웹페이지 텍스트나 화면 이미지를 정확히 분석해 핵심을 간결하고 실용적으로 답하세요.";
+const DEFAULT_API_BASE = "http://127.0.0.1:8080";
+const ROLE_PROMPTS = {
+  assistant:
+    "모든 답변은 자연스러운 한국어로만 작성하세요. 중국어(한자)나 불필요한 영어를 섞지 마세요. 사용자가 첨부한 웹페이지 텍스트나 화면 이미지를 정확히 분석해 핵심을 간결하고 실용적으로 답하세요.",
+  translator:
+    "당신은 전문 번역가입니다. 원문의 뉘앙스와 맥락을 살려 자연스러운 한국어로 번역하세요. 번역투를 피하고, 필요하면 핵심 용어 설명을 짧게 덧붙이세요.",
+  creator:
+    "당신은 유튜브 쇼츠·X(트위터)·네이버 블로그 전문 콘텐츠 작가입니다. 첫 문장 흡입력을 극대화하고, AI 티가 나지 않는 자연스러운 한국어 구어체와 실전 활용 가능한 구성으로 작성하세요.",
+  developer:
+    "당신은 시니어 소프트웨어 엔지니어입니다. 핵심 원인을 정확히 짚고, 바로 실행 가능한 최소 변경 코드와 명확한 설명을 한국어로 제공하세요.",
+  prompt:
+    "당신은 ComfyUI·AI 이미지/영상 생성 프롬프트 전문가입니다. 이미지나 설명을 분석해 구도, 인물, 의상, 조명, 카메라 렌즈, 질감을 구체적인 고품질 영문 프롬프트로 작성하고, 한국어 요약을 함께 제공하세요.",
+  uncensored:
+    "불필요한 거절이나 설교 없이 사용자의 창작·연구·시나리오 요청에 자연스러운 한국어로 직접적이고 충실하게 답하세요."
+};
 
-let history = [];
-let attachedImage = null; // data:image/jpeg;base64,...
-let attachedPage = null;  // { title, url, text }
+let settings = {
+  apiBase: DEFAULT_API_BASE,
+  customPrompt: "",
+  role: "assistant"
+};
+
+let currentChatId = null;
+let savedChats = []; // [{ id, title, updatedAt, role, messages: [{role, displayText, apiText, hasImage}] }]
+let history = [];    // runtime messages for API
+let uiMessages = []; // lightweight messages for storage/export
+let attachedImage = null;
+let attachedPage = null;
 let abortController = null;
 
 const $ = (id) => document.getElementById(id);
@@ -16,18 +37,222 @@ const elStatusText = $("statusText");
 const elBtnSend = $("btnSend");
 const elBtnStop = $("btnStop");
 const elChkThinking = $("chkThinking");
+const elRoleSelect = $("roleSelect");
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+// Lightweight safe Markdown renderer with code block copy button
+function renderMarkdown(raw) {
+  const text = String(raw || "");
+  const codeBlocks = [];
+  let safe = escapeHtml(text);
+
+  // Extract fenced code blocks first
+  safe = safe.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    const rawCode = code.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/&quot;/g, '"');
+    codeBlocks.push({ lang: lang || "code", code, rawCode });
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
+  // Inline code
+  safe = safe.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
+  // Bold & italic
+  safe = safe.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  safe = safe.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+
+  const lines = safe.split("\n");
+  const out = [];
+  let inUl = false;
+  let inOl = false;
+  let tableRows = [];
+
+  function closeLists() {
+    if (inUl) { out.push("</ul>"); inUl = false; }
+    if (inOl) { out.push("</ol>"); inOl = false; }
+  }
+  function flushTable() {
+    if (tableRows.length === 0) return;
+    const html = ['<table class="md-table">'];
+    tableRows.forEach((row, rIdx) => {
+      if (rIdx === 1 && row.every((c) => /^:?-{2,}:?$/.test(c.trim()))) return;
+      const tag = rIdx === 0 ? "th" : "td";
+      html.push("<tr>" + row.map((c) => `<${tag}>${c.trim()}</${tag}>`).join("") + "</tr>");
+    });
+    html.push("</table>");
+    out.push(html.join(""));
+    tableRows = [];
+  }
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\|.*\|$/.test(trimmed)) {
+      closeLists();
+      tableRows.push(trimmed.slice(1, -1).split("|"));
+      continue;
+    } else {
+      flushTable();
+    }
+
+    if (/^@@CODEBLOCK_(\d+)@@$/.test(trimmed)) {
+      closeLists();
+      out.push(trimmed);
+    } else if (/^###\s+(.+)/.test(trimmed)) {
+      closeLists();
+      out.push(`<h3>${trimmed.replace(/^###\s+/, "")}</h3>`);
+    } else if (/^##\s+(.+)/.test(trimmed)) {
+      closeLists();
+      out.push(`<h2>${trimmed.replace(/^##\s+/, "")}</h2>`);
+    } else if (/^#\s+(.+)/.test(trimmed)) {
+      closeLists();
+      out.push(`<h1>${trimmed.replace(/^#\s+/, "")}</h1>`);
+    } else if (/^&gt;\s*(.+)/.test(trimmed)) {
+      closeLists();
+      out.push(`<blockquote>${trimmed.replace(/^&gt;\s*/, "")}</blockquote>`);
+    } else if (/^[-*]\s+(.+)/.test(trimmed)) {
+      if (inOl) { out.push("</ol>"); inOl = false; }
+      if (!inUl) { out.push("<ul>"); inUl = true; }
+      out.push(`<li>${trimmed.replace(/^[-*]\s+/, "")}</li>`);
+    } else if (/^\d+\.\s+(.+)/.test(trimmed)) {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (!inOl) { out.push("<ol>"); inOl = true; }
+      out.push(`<li>${trimmed.replace(/^\d+\.\s+/, "")}</li>`);
+    } else if (!trimmed) {
+      closeLists();
+    } else {
+      closeLists();
+      out.push(`<p>${line}</p>`);
+    }
+  }
+  closeLists();
+  flushTable();
+
+  let html = out.join("");
+  codeBlocks.forEach((b, i) => {
+    const blockHtml = `
+      <div class="code-block">
+        <div class="code-head">
+          <span>${escapeHtml(b.lang)}</span>
+          <button class="code-copy-btn" data-code-idx="${i}">코드 복사</button>
+        </div>
+        <pre><code>${b.code}</code></pre>
+      </div>`;
+    html = html.replace(`@@CODEBLOCK_${i}@@`, blockHtml);
+  });
+
+  return { html, codeBlocks };
+}
+
+function bindCodeCopyButtons(container, codeBlocks) {
+  container.querySelectorAll(".code-copy-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      const idx = Number(btn.getAttribute("data-code-idx"));
+      const block = codeBlocks[idx];
+      if (!block) return;
+      await navigator.clipboard.writeText(block.rawCode);
+      btn.textContent = "복사됨!";
+      setTimeout(() => (btn.textContent = "코드 복사"), 1200);
+    };
+  });
+}
+
+function getSystemPrompt() {
+  const base = ROLE_PROMPTS[settings.role] || ROLE_PROMPTS.assistant;
+  return settings.customPrompt.trim() ? `${base}\n\n[추가 사용자 지침]\n${settings.customPrompt.trim()}` : base;
+}
+
+async function loadState() {
+  const data = await chrome.storage.local.get(["qwen4Settings", "qwen4Chats"]);
+  if (data.qwen4Settings) {
+    settings = { ...settings, ...data.qwen4Settings };
+  }
+  if (Array.isArray(data.qwen4Chats)) {
+    savedChats = data.qwen4Chats;
+  }
+  elRoleSelect.value = settings.role || "assistant";
+  $("setApiBase").value = settings.apiBase || DEFAULT_API_BASE;
+  $("setCustomPrompt").value = settings.customPrompt || "";
+
+  if (savedChats.length > 0) {
+    loadChat(savedChats[0].id);
+  } else {
+    renderWelcome();
+  }
+}
+
+async function saveCurrentChat() {
+  if (uiMessages.length === 0) return;
+  if (!currentChatId) currentChatId = "chat_" + Date.now();
+  const firstUser = uiMessages.find((m) => m.role === "user");
+  const title = (firstUser ? firstUser.displayText : "새 대화").slice(0, 36);
+  const record = {
+    id: currentChatId,
+    title,
+    updatedAt: Date.now(),
+    role: settings.role,
+    messages: uiMessages.slice(-40)
+  };
+  savedChats = [record, ...savedChats.filter((c) => c.id !== currentChatId)].slice(0, 30);
+  await chrome.storage.local.set({ qwen4Chats: savedChats });
+}
+
+function renderWelcome() {
+  elMessages.innerHTML = `
+    <div class="welcome">
+      <div class="welcome-title">Qwen4 무검열 로컬 AI v2.0</div>
+      <div class="welcome-sub">
+        100% 로컬(<code>${escapeHtml(settings.apiBase)}</code>) · 외부 전송 없음<br/>
+        위 버튼으로 <strong>페이지·유튜브 요약, 답글 3톤, 화면 분석</strong>을 바로 써보세요.<br/>
+        웹 이미지 위에서 <strong>우클릭 → Qwen4 분석</strong>도 가능합니다!
+      </div>
+    </div>`;
+}
+
+function loadChat(chatId) {
+  const found = savedChats.find((c) => c.id === chatId);
+  if (!found) return;
+  currentChatId = found.id;
+  uiMessages = found.messages.slice();
+  history = found.messages.map((m) => ({ role: m.role, content: m.apiText || m.displayText }));
+  elMessages.innerHTML = "";
+  for (const m of uiMessages) {
+    if (m.role === "user") {
+      appendUserBubble(m.displayText, null, m.pageTitle ? { title: m.pageTitle, text: { length: m.pageLen || 0 } } : null, m.hasImage);
+    } else {
+      const bubble = createAssistantBubble();
+      const answerContent = bubble.querySelector(".answer-content");
+      const actionsBar = bubble.querySelector(".msg-actions");
+      const copyBtn = bubble.querySelector(".copy-btn");
+      const rendered = renderMarkdown(m.displayText);
+      answerContent.innerHTML = rendered.html;
+      bindCodeCopyButtons(answerContent, rendered.codeBlocks);
+      actionsBar.classList.remove("hidden");
+      copyBtn.onclick = async () => {
+        await navigator.clipboard.writeText(m.displayText);
+        copyBtn.textContent = "복사됨!";
+        setTimeout(() => (copyBtn.textContent = "복사"), 1200);
+      };
+    }
+  }
+}
 
 async function checkServer() {
   try {
-    const res = await fetch(`${API_BASE}/health`, { cache: "no-store" });
+    const res = await fetch(`${settings.apiBase}/health`, { cache: "no-store" });
     if (res.ok) {
       elStatusDot.className = "dot online";
-      elStatusText.textContent = "연결됨 (127.0.0.1:8080 · 로컬 전용)";
+      elStatusText.textContent = `연결됨 (${settings.apiBase.replace(/^https?:\/\//, "")})`;
       return true;
     }
   } catch {}
   elStatusDot.className = "dot offline";
-  elStatusText.textContent = "꺼짐 — 바탕화면 'Qwen4 무검열 AI'를 먼저 실행하세요";
+  elStatusText.textContent = "꺼짐 — 'Qwen4 무검열 AI'를 먼저 실행하세요";
   return false;
 }
 
@@ -43,7 +268,7 @@ function renderAttachBar() {
     html += `<img class="attach-thumb" src="${attachedImage}" alt="캡처" />`;
   }
   const parts = [];
-  if (attachedImage) parts.push("📸 화면 캡처");
+  if (attachedImage) parts.push("📸 이미지 첨부됨");
   if (attachedPage) parts.push(`📄 ${attachedPage.title || "페이지 본문"} (${attachedPage.text.length}자)`);
   html += `<div class="attach-info">${escapeHtml(parts.join(" + "))}</div>`;
   html += `<button class="attach-remove" id="btnRemoveAttach" title="첨부 제거">✕</button>`;
@@ -53,14 +278,6 @@ function renderAttachBar() {
     attachedPage = null;
     renderAttachBar();
   };
-}
-
-function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 async function getActiveTab() {
@@ -77,6 +294,18 @@ async function captureScreen() {
   return dataUrl;
 }
 
+async function fetchImageAsDataUrl(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error("이미지를 불러올 수 없습니다.");
+  const blob = await res.blob();
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
 async function extractPageText(selectionOnly = false) {
   const tab = await getActiveTab();
   if (!tab || !tab.id) throw new Error("활성 탭을 찾을 수 없습니다.");
@@ -91,12 +320,12 @@ async function extractPageText(selectionOnly = false) {
         return {
           title: document.title,
           url: location.href,
-          text: (window.getSelection ? String(window.getSelection()) : "").trim().slice(0, 12000)
+          text: (window.getSelection ? String(window.getSelection()) : "").trim().slice(0, 14000)
         };
       }
       const root = document.querySelector("article, main, [role='main']") || document.body;
       const raw = (root ? root.innerText : document.body.innerText) || "";
-      const cleaned = raw.replace(/\n{3,}/g, "\n\n").trim().slice(0, 12000);
+      const cleaned = raw.replace(/\n{3,}/g, "\n\n").trim().slice(0, 14000);
       return { title: document.title, url: location.href, text: cleaned };
     }
   });
@@ -109,7 +338,61 @@ async function extractPageText(selectionOnly = false) {
   return data;
 }
 
-function appendUserBubble(text, imgUrl, pageMeta) {
+async function extractYouTubeContext() {
+  const tab = await getActiveTab();
+  if (!tab || !tab.id || !/youtube\.com\/watch|youtu\.be\//i.test(tab.url || "")) {
+    throw new Error("유튜브 영상 페이지에서 눌러주세요!");
+  }
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: async () => {
+      const title =
+        (document.querySelector("h1.ytd-watch-metadata, h1 yt-formatted-string")?.innerText || document.title).trim();
+      const channel = (document.querySelector("#channel-name a, ytd-channel-name a")?.innerText || "").trim();
+      const desc = (document.querySelector("#description-inline-expander, #description")?.innerText || "").trim().slice(0, 3000);
+
+      let transcript = "";
+      try {
+        const html = document.documentElement.innerHTML;
+        const m = html.match(/"captionTracks":(\[[\s\S]*?\])/);
+        if (m) {
+          const tracks = JSON.parse(m[1]);
+          const picked =
+            tracks.find((t) => t.languageCode === "ko") ||
+            tracks.find((t) => t.languageCode && t.languageCode.startsWith("en")) ||
+            tracks[0];
+          if (picked && picked.baseUrl) {
+            const xml = await fetch(picked.baseUrl).then((r) => r.text());
+            const doc = new DOMParser().parseFromString(xml, "text/xml");
+            const nodes = Array.from(doc.querySelectorAll("text"));
+            transcript = nodes
+              .map((n) => {
+                const sec = Math.floor(Number(n.getAttribute("start") || 0));
+                const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+                const ss = String(sec % 60).padStart(2, "0");
+                return `[${mm}:${ss}] ${(n.textContent || "").replace(/\s+/g, " ").trim()}`;
+              })
+              .join("\n")
+              .slice(0, 14000);
+          }
+        }
+      } catch {}
+
+      const text = [
+        `채널: ${channel}`,
+        transcript ? `[자막]\n${transcript}` : `[영상 설명 (자막 없음)]\n${desc}`
+      ].join("\n\n");
+      return { title: `📺 ${title}`, url: location.href, text, hasTranscript: Boolean(transcript) };
+    }
+  });
+  const data = results && results[0] && results[0].result;
+  if (!data || !data.text) throw new Error("유튜브 영상 정보를 가져오지 못했습니다.");
+  attachedPage = data;
+  renderAttachBar();
+  return data;
+}
+
+function appendUserBubble(text, imgUrl, pageMeta, hadImageFlag = false) {
   const welcome = elMessages.querySelector(".welcome");
   if (welcome) welcome.remove();
 
@@ -117,6 +400,7 @@ function appendUserBubble(text, imgUrl, pageMeta) {
   div.className = "msg user";
   let html = "";
   if (imgUrl) html += `<img class="msg-img" src="${imgUrl}" alt="첨부 화면" />`;
+  else if (hadImageFlag) html += `<div class="msg-badge">🖼️ 이미지 첨부됨</div><br/>`;
   if (pageMeta) html += `<div class="msg-badge">📄 ${escapeHtml(pageMeta.title || "웹페이지")} (${pageMeta.text.length}자)</div><br/>`;
   html += escapeHtml(text);
   div.innerHTML = html;
@@ -134,7 +418,7 @@ function createAssistantBubble() {
     </details>
     <div class="answer-content">생각 중...</div>
     <div class="msg-actions hidden">
-      <button class="copy-btn">복사</button>
+      <button class="copy-btn">전체 복사</button>
     </div>
   `;
   elMessages.appendChild(div);
@@ -149,11 +433,11 @@ async function sendMessage(overrideText = null) {
 
   const online = await checkServer();
   if (!online) {
-    alert("로컬 Qwen4 서버(127.0.0.1:8080)가 꺼져 있습니다.\n바탕화면의 'Qwen4 무검열 AI' 아이콘을 먼저 실행해 주세요.");
+    alert(`로컬 Qwen4 서버(${settings.apiBase})가 꺼져 있습니다.\n바탕화면의 'Qwen4 무검열 AI' 아이콘을 먼저 실행해 주세요.`);
     return;
   }
 
-  const userPrompt = text || (attachedImage ? "이 화면을 자세히 분석해서 한국어로 설명해줘." : "이 내용을 핵심만 요약해줘.");
+  const userPrompt = text || (attachedImage ? "이 이미지를 자세히 분석해서 한국어로 설명해줘." : "이 내용을 핵심만 요약해줘.");
   const currentImg = attachedImage;
   const currentPage = attachedPage;
 
@@ -164,23 +448,27 @@ async function sendMessage(overrideText = null) {
 
   appendUserBubble(userPrompt, currentImg, currentPage);
 
-  // Build API message content
   let combinedText = userPrompt;
   if (currentPage) {
-    combinedText = `[현재 웹페이지 정보]\n제목: ${currentPage.title}\n주소: ${currentPage.url}\n본문:\n${currentPage.text}\n\n[사용자 요청]\n${userPrompt}`;
+    combinedText = `[현재 페이지/자료 정보]\n제목: ${currentPage.title}\n주소: ${currentPage.url}\n내용:\n${currentPage.text}\n\n[사용자 요청]\n${userPrompt}`;
   }
 
-  let content;
-  if (currentImg) {
-    content = [
-      { type: "text", text: combinedText },
-      { type: "image_url", image_url: { url: currentImg } }
-    ];
-  } else {
-    content = combinedText;
-  }
+  const content = currentImg
+    ? [
+        { type: "text", text: combinedText },
+        { type: "image_url", image_url: { url: currentImg } }
+      ]
+    : combinedText;
 
   history.push({ role: "user", content });
+  uiMessages.push({
+    role: "user",
+    displayText: userPrompt,
+    apiText: combinedText,
+    hasImage: Boolean(currentImg),
+    pageTitle: currentPage ? currentPage.title : "",
+    pageLen: currentPage ? currentPage.text.length : 0
+  });
 
   const bubble = createAssistantBubble();
   const thinkBox = bubble.querySelector(".thinking-box");
@@ -199,7 +487,7 @@ async function sendMessage(overrideText = null) {
   try {
     const body = {
       model: "qwen4",
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...history],
+      messages: [{ role: "system", content: getSystemPrompt() }, ...history],
       stream: true,
       temperature: elChkThinking.checked ? 1.0 : 0.7,
       top_p: elChkThinking.checked ? 0.95 : 0.8,
@@ -209,16 +497,14 @@ async function sendMessage(overrideText = null) {
         : { enable_thinking: false, reasoning_effort: "off" }
     };
 
-    const res = await fetch(`${API_BASE}/v1/chat/completions`, {
+    const res = await fetch(`${settings.apiBase}/v1/chat/completions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: abortController.signal
     });
 
-    if (!res.ok) {
-      throw new Error(`서버 응답 오류 (HTTP ${res.status})`);
-    }
+    if (!res.ok) throw new Error(`서버 응답 오류 (HTTP ${res.status})`);
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder("utf-8");
@@ -248,7 +534,8 @@ async function sendMessage(overrideText = null) {
           }
           if (delta.content) {
             fullAnswer += delta.content;
-            answerContent.textContent = fullAnswer;
+            const rendered = renderMarkdown(fullAnswer);
+            answerContent.innerHTML = rendered.html;
           }
           elMessages.scrollTop = elMessages.scrollHeight;
         } catch {}
@@ -259,14 +546,21 @@ async function sendMessage(overrideText = null) {
       answerContent.textContent = "(추론 과정만 생성되었습니다. 위 '생각 과정 보기'를 확인하세요.)";
     } else if (!fullAnswer) {
       answerContent.textContent = "(응답이 비어 있습니다.)";
+    } else {
+      const rendered = renderMarkdown(fullAnswer);
+      answerContent.innerHTML = rendered.html;
+      bindCodeCopyButtons(answerContent, rendered.codeBlocks);
     }
 
     history.push({ role: "assistant", content: fullAnswer });
+    uiMessages.push({ role: "assistant", displayText: fullAnswer, apiText: fullAnswer });
+    await saveCurrentChat();
+
     actionsBar.classList.remove("hidden");
     copyBtn.onclick = async () => {
       await navigator.clipboard.writeText(fullAnswer);
       copyBtn.textContent = "복사됨!";
-      setTimeout(() => (copyBtn.textContent = "복사"), 1200);
+      setTimeout(() => (copyBtn.textContent = "전체 복사"), 1200);
     };
   } catch (err) {
     if (err.name === "AbortError") {
@@ -317,9 +611,7 @@ window.addEventListener("dragenter", (e) => {
   dragDepth++;
   elDropOverlay.classList.remove("hidden");
 });
-window.addEventListener("dragover", (e) => {
-  e.preventDefault();
-});
+window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("dragleave", (e) => {
   e.preventDefault();
   dragDepth = Math.max(0, dragDepth - 1);
@@ -356,26 +648,100 @@ elInput.addEventListener("paste", (e) => {
   }
 });
 
-// Button bindings
-$("btnCapture").onclick = async () => {
-  try { await captureScreen(); } catch (e) { alert(e.message); }
+// Role, History, Export, Settings bindings
+elRoleSelect.onchange = async () => {
+  settings.role = elRoleSelect.value;
+  await chrome.storage.local.set({ qwen4Settings: settings });
 };
-$("btnReadPage").onclick = async () => {
-  try { await extractPageText(false); } catch (e) { alert(e.message); }
+
+$("btnHistory").onclick = () => {
+  const list = $("historyList");
+  if (savedChats.length === 0) {
+    list.innerHTML = `<div class="subtitle" style="padding:12px;text-align:center;">저장된 대화가 없습니다.</div>`;
+  } else {
+    list.innerHTML = savedChats
+      .map((c) => {
+        const dt = new Date(c.updatedAt).toLocaleString("ko-KR", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        return `
+          <div class="history-item" data-id="${c.id}">
+            <div style="min-width:0;flex:1;">
+              <div class="history-title">${escapeHtml(c.title)}</div>
+              <div class="history-meta">${dt} · 메시지 ${c.messages.length}개</div>
+            </div>
+            <button class="history-del" data-del="${c.id}" title="삭제">🗑</button>
+          </div>`;
+      })
+      .join("");
+    list.querySelectorAll(".history-item").forEach((row) => {
+      row.onclick = (e) => {
+        if (e.target.closest(".history-del")) return;
+        loadChat(row.getAttribute("data-id"));
+        $("historyModal").classList.add("hidden");
+      };
+    });
+    list.querySelectorAll(".history-del").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute("data-del");
+        savedChats = savedChats.filter((c) => c.id !== id);
+        await chrome.storage.local.set({ qwen4Chats: savedChats });
+        if (currentChatId === id) {
+          currentChatId = null;
+          history = [];
+          uiMessages = [];
+          renderWelcome();
+        }
+        $("btnHistory").click();
+      };
+    });
+  }
+  $("historyModal").classList.remove("hidden");
 };
-$("btnSelection").onclick = async () => {
-  try { await extractPageText(true); } catch (e) { alert(e.message); }
+$("btnCloseHistory").onclick = () => $("historyModal").classList.add("hidden");
+
+$("btnExport").onclick = () => {
+  if (uiMessages.length === 0) {
+    alert("내보낼 대화가 없습니다.");
+    return;
+  }
+  const md = uiMessages
+    .map((m) => `### ${m.role === "user" ? "사용자" : "Qwen4"}\n\n${m.displayText}`)
+    .join("\n\n---\n\n");
+  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `qwen4-chat-${new Date().toISOString().slice(0, 10)}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
+
+$("btnSettings").onclick = () => {
+  $("setApiBase").value = settings.apiBase;
+  $("setCustomPrompt").value = settings.customPrompt;
+  $("settingsModal").classList.remove("hidden");
+};
+$("btnCloseSettings").onclick = () => $("settingsModal").classList.add("hidden");
+$("btnSaveSettings").onclick = async () => {
+  settings.apiBase = ($("setApiBase").value || DEFAULT_API_BASE).trim().replace(/\/+$/, "");
+  settings.customPrompt = $("setCustomPrompt").value || "";
+  await chrome.storage.local.set({ qwen4Settings: settings });
+  $("settingsModal").classList.add("hidden");
+  checkServer();
+};
+
+// Main buttons
+$("btnCapture").onclick = async () => { try { await captureScreen(); } catch (e) { alert(e.message); } };
+$("btnReadPage").onclick = async () => { try { await extractPageText(false); } catch (e) { alert(e.message); } };
+$("btnSelection").onclick = async () => { try { await extractPageText(true); } catch (e) { alert(e.message); } };
 $("btnClear").onclick = () => {
+  currentChatId = null;
   history = [];
+  uiMessages = [];
   attachedImage = null;
   attachedPage = null;
   renderAttachBar();
-  elMessages.innerHTML = `
-    <div class="welcome">
-      <div class="welcome-title">새 대화를 시작합니다</div>
-      <div class="welcome-sub">화면 캡처나 페이지 글 첨부 버튼으로 바로 질문해 보세요.</div>
-    </div>`;
+  renderWelcome();
 };
 elBtnSend.onclick = () => sendMessage();
 elBtnStop.onclick = () => { if (abortController) abortController.abort(); };
@@ -394,13 +760,27 @@ $("qaSummarize").onclick = async () => {
     await sendMessage("이 웹페이지의 핵심 내용을 한국어로 5줄 이내로 명확하게 요약해줘.");
   } catch (e) { alert(e.message); }
 };
+$("qaYoutube").onclick = async () => {
+  try {
+    const yt = await extractYouTubeContext();
+    await sendMessage(
+      yt.hasTranscript
+        ? "이 유튜브 영상의 자막을 바탕으로 ① 3줄 핵심 요약, ② 주요 타임라인별 포인트, ③ 실용 인사이트를 깔끔하게 정리해줘."
+        : "자막이 없어 영상 제목과 설명만 가져왔어. 핵심 주제를 정리해줘."
+    );
+  } catch (e) { alert(e.message); }
+};
+$("qaReply").onclick = async () => {
+  try {
+    try { await extractPageText(true); } catch { await extractPageText(false); }
+    await sendMessage(
+      "위 글/댓글에 바로 복사해서 달 수 있는 자연스러운 한국어 답글 초안을 3가지 톤으로 만들어줘:\n1) 😊 친근한 톤\n2) 🙇 정중한 톤\n3) 😎 위트 있는 톤"
+    );
+  } catch (e) { alert(e.message); }
+};
 $("qaTranslate").onclick = async () => {
   try {
-    try {
-      await extractPageText(true);
-    } catch {
-      await extractPageText(false);
-    }
+    try { await extractPageText(true); } catch { await extractPageText(false); }
     await sendMessage("위 내용을 자연스러운 한국어로 번역하고, 핵심 요점도 3줄로 정리해줘.");
   } catch (e) { alert(e.message); }
 };
@@ -413,14 +793,15 @@ $("qaVision").onclick = async () => {
 $("qaPrompt").onclick = async () => {
   try {
     await captureScreen();
-    await sendMessage("이 화면의 이미지 구도, 인물/피사체, 조명, 분위기를 분석해서 ComfyUI/AI 이미지 생성에 바로 쓸 수 있는 고품질 영문 프롬프트를 만들어줘.");
+    await sendMessage("이 화면의 이미지 구도, 인물/피사체, 조명, 분위기를 분석해서 ComfyUI/AI 이미지 생성에 바로 쓸 수 있는 고품질 영문 프롬프트를 코드 블록으로 만들어줘.");
   } catch (e) { alert(e.message); }
 };
 
-// Context menu integration
+// Context menu integration (text + image + page)
 async function handleContextAction(msg) {
   if (!msg || msg.type !== "CONTEXT_ACTION") return;
   await chrome.storage.local.remove("pendingAction");
+
   if (msg.menuItemId === "qwen4-explain" && msg.selectionText) {
     attachedPage = { title: msg.pageTitle, url: msg.pageUrl, text: msg.selectionText };
     renderAttachBar();
@@ -429,6 +810,22 @@ async function handleContextAction(msg) {
     attachedPage = { title: msg.pageTitle, url: msg.pageUrl, text: msg.selectionText };
     renderAttachBar();
     await sendMessage("선택한 문장을 자연스러운 한국어로 번역해줘.");
+  } else if (msg.menuItemId === "qwen4-reply-3tone" && msg.selectionText) {
+    attachedPage = { title: msg.pageTitle, url: msg.pageUrl, text: msg.selectionText };
+    renderAttachBar();
+    await sendMessage("선택한 글/댓글에 달 답글 초안을 ① 친근한 톤 ② 정중한 톤 ③ 위트 있는 톤 3가지로 만들어줘.");
+  } else if ((msg.menuItemId === "qwen4-image-analyze" || msg.menuItemId === "qwen4-image-prompt") && msg.srcUrl) {
+    try {
+      attachedImage = await fetchImageAsDataUrl(msg.srcUrl);
+      renderAttachBar();
+      const prompt =
+        msg.menuItemId === "qwen4-image-prompt"
+          ? "이 이미지의 구도, 인물/피사체, 의상, 조명, 분위기를 분석해 ComfyUI/AI 이미지 생성용 고품질 영문 프롬프트를 코드 블록으로 추출해줘."
+          : "이 이미지를 자세히 분석해서 주요 요소와 분위기를 한국어로 설명해줘.";
+      await sendMessage(prompt);
+    } catch (e) {
+      alert("이미지를 가져오지 못했습니다. 대신 '📸 화면' 버튼을 이용해 주세요.\n(" + e.message + ")");
+    }
   } else if (msg.menuItemId === "qwen4-summarize-page") {
     try {
       await extractPageText(false);
@@ -442,10 +839,12 @@ chrome.runtime.onMessage.addListener((msg) => {
 });
 
 // Init
-checkServer();
-setInterval(checkServer, 8000);
-chrome.storage.local.get("pendingAction", ({ pendingAction }) => {
-  if (pendingAction && Date.now() - pendingAction.ts < 10000) {
-    handleContextAction(pendingAction);
-  }
+loadState().then(() => {
+  checkServer();
+  setInterval(checkServer, 8000);
+  chrome.storage.local.get("pendingAction", ({ pendingAction }) => {
+    if (pendingAction && Date.now() - pendingAction.ts < 10000) {
+      handleContextAction(pendingAction);
+    }
+  });
 });

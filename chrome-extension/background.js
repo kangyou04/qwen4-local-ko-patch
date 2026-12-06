@@ -15,6 +15,21 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ["selection"]
     });
     chrome.contextMenus.create({
+      id: "qwen4-reply-3tone",
+      title: "Qwen4로 답글 초안 3가지 톤 만들기",
+      contexts: ["selection"]
+    });
+    chrome.contextMenus.create({
+      id: "qwen4-image-analyze",
+      title: "Qwen4로 이 이미지 분석하기",
+      contexts: ["image"]
+    });
+    chrome.contextMenus.create({
+      id: "qwen4-image-prompt",
+      title: "Qwen4로 ComfyUI 프롬프트 추출하기",
+      contexts: ["image"]
+    });
+    chrome.contextMenus.create({
       id: "qwen4-summarize-page",
       title: "Qwen4로 이 페이지 요약하기",
       contexts: ["page"]
@@ -35,6 +50,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     type: "CONTEXT_ACTION",
     menuItemId: info.menuItemId,
     selectionText: info.selectionText || "",
+    srcUrl: info.srcUrl || "",
     pageUrl: info.pageUrl || tab.url || "",
     pageTitle: tab.title || "",
     ts: Date.now()
