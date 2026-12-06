@@ -1,4 +1,8 @@
-﻿[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+﻿param(
+  [int]$ContextSize = 65536
+)
+
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 
 $base = $PSScriptRoot
@@ -42,7 +46,7 @@ try {
 
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host " Qwen4-35B-A3B Uncensored (AD-Q4_K_M) + Vision + Agent Mode" -ForegroundColor Cyan
-Write-Host " 컨텍스트: 32K | 한국어 UI | 전용 데스크톱 앱 창 모드" -ForegroundColor Green
+Write-Host " 컨텍스트: $ContextSize (KV q8_0) | 한국어 UI | 전용 데스크톱 앱 창 모드" -ForegroundColor Green
 Write-Host " 모델 로딩이 끝나면 전용 창이 자동으로 열립니다: $url" -ForegroundColor Yellow
 Write-Host " 종료하려면 이 창을 닫거나 Ctrl+C 를 누르세요." -ForegroundColor Gray
 Write-Host "============================================================" -ForegroundColor Cyan
@@ -84,7 +88,9 @@ Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-WindowS
   --load-mode mmap `
   --lazy-mode on `
   --fit on `
-  -c 32768 `
+  -c $ContextSize `
+  -ctk q8_0 `
+  -ctv q8_0 `
   --jinja
 
 Write-Host ""
