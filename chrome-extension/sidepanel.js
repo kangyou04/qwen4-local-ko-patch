@@ -28,6 +28,29 @@ let attachedImage = null;
 let attachedPage = null;
 let abortController = null;
 
+function isBrowserActionIntent(text) {
+  const t = (text || "").trim();
+  if (!t) return false;
+  if (/^\/(조작|브라우저|agent)\b/i.test(t)) return true;
+  // Never hijack pure Q&A / summarization / translation / writing prompts
+  if (/(요약해|번역해|설명해|알려줘|뭐야|뭔말|어때|비교해|대본|프롬프트|초안|추천해)/.test(t) && !/(클릭|눌러|입력|검색창|주소창|이동|접속|스크롤|\d+\s*번)/.test(t)) {
+    return false;
+  }
+  // Direct numbered element reference (e.g. "36번 클릭해줘", "44번 열어")
+  if (/\d+\s*번/.test(t) && /(클릭|눌러|누르|열어|선택|입력|쳐줘|보여)/.test(t)) return true;
+  // Direct domain / URL navigation or address bar instruction (e.g. "주소창에 google.com 검색", "google.com 열어줘")
+  if (/(주소창|접속|이동|열어|가줘|검색)/.test(t) && /([a-z0-9-]+\.(com|kr|net|org|io|ai|co\.kr)|구글|네이버|유튜브|쿠팡|다나와|깃헙|github)/i.test(t)) {
+    return true;
+  }
+  // Clear browser interaction verbs
+  if (/(검색창|입력창|주소창|버튼|링크|탭|페이지|화면|영상|메뉴|댓글창|제목칸|본문칸|아래로|위로|네이버|구글|유튜브|쿠팡|다나와)/.test(t) &&
+      /(클릭|눌러|누르|입력|쳐줘|적어|채워|검색|이동|접속|들어가|열어|가줘|스크롤|내려|올려)/.test(t)) {
+    return true;
+  }
+  if (/(클릭해줘|눌러줘|스크롤해줘|이동해줘|검색해줘|입력해줘|열어줘|가줘)$/.test(t)) return true;
+  return false;
+}
+
 const $ = (id) => document.getElementById(id);
 const elMessages = $("messages");
 const elInput = $("input");
@@ -205,11 +228,11 @@ async function saveCurrentChat() {
 function renderWelcome() {
   elMessages.innerHTML = `
     <div class="welcome">
-      <div class="welcome-title">Qwen4 무검열 로컬 AI v2.0</div>
+      <div class="welcome-title">Qwen4 무검열 로컬 AI v3.0</div>
       <div class="welcome-sub">
         100% 로컬(<code>${escapeHtml(settings.apiBase)}</code>) · 외부 전송 없음<br/>
-        위 버튼으로 <strong>페이지·유튜브 요약, 답글 3톤, 화면 분석</strong>을 바로 써보세요.<br/>
-        웹 이미지 위에서 <strong>우클릭 → Qwen4 분석</strong>도 가능합니다!
+        <strong>채팅 · 요약 · 번역 · 브라우저 조작</strong>을 하나의 입력창에서 바로 쓸 수 있습니다.<br/>
+        예: <code>네이버 열어줘</code> · <code>검색창에 날씨 검색해줘</code> · 이미지 우클릭 분석
       </div>
     </div>`;
 }
@@ -516,6 +539,24 @@ function createAssistantBubble() {
 
 async function sendMessage(overrideText = null) {
   const text = (overrideText !== null ? overrideText : elInput.value).trim();
+  if (overrideText === null && !attachedImage && !attachedPage && isBrowserActionIntent(text)) {
+    if (!text) return;
+    if (window.QwenBrowserAgent && window.QwenBrowserAgent.isRunning()) return;
+    const goalText = text.replace(/^\/(조작|브라우저|agent)\s*/i, "").trim();
+    elInput.value = "";
+    await window.QwenBrowserAgent.runTask(goalText, {
+      settings,
+      getActiveTab,
+      checkServer,
+      appendUserBubble,
+      showInlineNotice,
+      elMessages,
+      elBtnSend,
+      elBtnStop,
+      elChkThinking
+    });
+    return;
+  }
   if (!text && !attachedImage && !attachedPage) return;
   if (abortController) return;
 
@@ -855,7 +896,19 @@ $("btnClear").onclick = () => {
   renderWelcome();
 };
 elBtnSend.onclick = () => sendMessage();
-elBtnStop.onclick = () => { if (abortController) abortController.abort(); };
+elBtnStop.onclick = () => {
+  if (abortController) abortController.abort();
+  if (window.QwenBrowserAgent && window.QwenBrowserAgent.isRunning()) {
+    window.QwenBrowserAgent.stop();
+  }
+};
+
+// v3.0 Unified mode: quick number-badge toggle button
+$("btnToggleMarks").onclick = () => {
+  if (window.QwenBrowserAgent) {
+    window.QwenBrowserAgent.toggleMarks(getActiveTab, showInlineNotice);
+  }
+};
 
 elInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
