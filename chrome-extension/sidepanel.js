@@ -185,9 +185,16 @@ function bindCodeCopyButtons(container, codeBlocks) {
   });
 }
 
+const KO_STRICT_RULE =
+  "반드시 자연스러운 한국어(한글)로만 답변하세요. 중국어(간체·번체·한자)와 불필요한 영어 단어를 절대 섞지 마세요. 고유명사·코드·기술 용어만 예외적으로 영어를 표기하세요.";
+const KO_PROMPT_RULE =
+  "한국어 요약·설명은 반드시 자연스러운 한글로만 작성하고 중국어(한자)를 절대 섞지 마세요. 영문 프롬프트 블록에만 영어를 사용하세요.";
+
 function getSystemPrompt() {
   const base = ROLE_PROMPTS[settings.role] || ROLE_PROMPTS.assistant;
-  return settings.customPrompt.trim() ? `${base}\n\n[추가 사용자 지침]\n${settings.customPrompt.trim()}` : base;
+  const langRule = settings.role === "prompt" ? KO_PROMPT_RULE : KO_STRICT_RULE;
+  const combined = `${base}\n${langRule}`;
+  return settings.customPrompt.trim() ? `${combined}\n\n[추가 사용자 지침]\n${settings.customPrompt.trim()}` : combined;
 }
 
 async function loadState() {
@@ -641,9 +648,10 @@ async function sendMessage(overrideText = null) {
       model: "qwen4",
       messages: [{ role: "system", content: getSystemPrompt() }, ...history],
       stream: true,
-      temperature: elChkThinking.checked ? 1.0 : 0.7,
-      top_p: elChkThinking.checked ? 0.95 : 0.8,
+      temperature: elChkThinking.checked ? 0.6 : 0.5,
+      top_p: elChkThinking.checked ? 0.9 : 0.85,
       top_k: 20,
+      repeat_penalty: 1.05,
       chat_template_kwargs: elChkThinking.checked
         ? { enable_thinking: true, reasoning_effort: "high" }
         : { enable_thinking: false, reasoning_effort: "off" }
