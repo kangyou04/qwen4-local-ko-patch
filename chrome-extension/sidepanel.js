@@ -272,10 +272,35 @@ function loadChat(chatId) {
   }
 }
 
+let currentModelId = "";
+
+function isMuseGlimmerModel() {
+  return /muse|glimmer/i.test(currentModelId);
+}
+
+function getReasoningKwargs(thinkingOn) {
+  if (isMuseGlimmerModel()) {
+    return thinkingOn ? { reasoning_effort: "high" } : { reasoning_effort: "low" };
+  }
+  return thinkingOn
+    ? { enable_thinking: true, reasoning_effort: "high" }
+    : { enable_thinking: false, reasoning_effort: "off" };
+}
+
+window.isMuseGlimmerModel = isMuseGlimmerModel;
+window.getLocalModelReasoningKwargs = getReasoningKwargs;
+
 async function checkServer() {
   try {
     const res = await fetch(`${settings.apiBase}/health`, { cache: "no-store" });
     if (res.ok) {
+      try {
+        const mRes = await fetch(`${settings.apiBase}/v1/models`, { cache: "no-store" });
+        if (mRes.ok) {
+          const mData = await mRes.json();
+          currentModelId = mData?.data?.[0]?.id || "";
+        }
+      } catch {}
       elStatusDot.className = "dot online";
       elStatusText.textContent = `연결됨 (${settings.apiBase.replace(/^https?:\/\//, "")})`;
       return true;
@@ -652,9 +677,7 @@ async function sendMessage(overrideText = null) {
       top_p: elChkThinking.checked ? 0.9 : 0.85,
       top_k: 20,
       repeat_penalty: 1.05,
-      chat_template_kwargs: elChkThinking.checked
-        ? { enable_thinking: true, reasoning_effort: "high" }
-        : { enable_thinking: false, reasoning_effort: "off" }
+      chat_template_kwargs: getReasoningKwargs(elChkThinking.checked)
     };
 
     const res = await fetch(`${settings.apiBase}/v1/chat/completions`, {

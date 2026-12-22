@@ -435,10 +435,12 @@
               { role: "system", content: sysPrompt },
               { role: "user", content: userPrompt }
             ],
-            chat_template_kwargs: {
-              enable_thinking: Boolean(elChkThinking && elChkThinking.checked),
-              reasoning_effort: elChkThinking && elChkThinking.checked ? "low" : "off"
-            }
+            chat_template_kwargs: (window.isMuseGlimmerModel && window.isMuseGlimmerModel())
+              ? { reasoning_effort: "low" }
+              : {
+                  enable_thinking: Boolean(elChkThinking && elChkThinking.checked),
+                  reasoning_effort: elChkThinking && elChkThinking.checked ? "low" : "off"
+                }
           })
         });
 
